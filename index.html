@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Christmas Tree - Gesture 1 Slideshow</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Times New Roman', serif; touch-action: none; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        #debug-console {
+            position: absolute; top: 0; left: 0; width: 100%; 
+            padding: 10px; background: rgba(0,0,0,0.6); color: #0f0; 
+            font-family: monospace; font-size: 14px; z-index: 9999;
+            pointer-events: none; white-space: pre-wrap; font-weight: bold;
+        }
+
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 10; pointer-events: none;
+            display: flex; flex-direction: column; align-items: center;
+            padding-top: 15vh; box-sizing: border-box;
+            transition: opacity 0.5s ease;
+        }
+        .ui-hidden { opacity: 0; pointer-events: none !important; }
+
+        h1 { 
+            color: #fceea7; font-size: 32px; margin: 0; 
+            text-shadow: 0 0 30px rgba(252, 238, 167, 0.6); 
+            background: linear-gradient(to bottom, #fff, #eebb66);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            font-family: 'Cinzel', serif; text-align: center;
+        }
+
+        .upload-wrapper { margin-top: 20px; pointer-events: auto; text-align: center; width: 90%; }
+        
+        .upload-btn {
+            display: inline-block; 
+            background: rgba(20, 20, 20, 0.8); 
+            border: 1px solid #d4af37; 
+            color: #d4af37; 
+            padding: 10px 25px; 
+            font-size: 14px; 
+            font-weight: bold; 
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        
+        .hint-text { 
+            color: rgba(212, 175, 55, 0.8); font-size: 14px; margin-top: 15px; 
+            line-height: 1.8; text-shadow: 0 1px 2px #000; font-weight: bold;
+        }
+        #file-input { display: none; }
+        
+        #webcam-wrapper {
+            position: absolute; bottom: 10px; right: 10px;
+            width: 100px; height: 133px; 
+            border: 2px solid #0f0; border-radius: 6px; 
+            overflow: hidden; z-index: 20; background: #222;
+            transform: scaleX(-1); 
+        }
+        #webcam-preview { width: 100%; height: 100%; object-fit: cover; }
+        
+        #loader {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; z-index: 100;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            transition: opacity 0.5s;
+        }
+        .spinner {
+            width: 40px; height: 40px; border: 2px solid #333; 
+            border-top: 2px solid #d4af37; border-radius: 50%; 
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+    <style> @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&display=swap'); </style>
+
+    <script type="importmap">
+        { "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+            "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+        } }
+    </script>
+</head>
+<body>
+    <div id="debug-console">System Init...</div>
+    <div id="loader"><div class="spinner"></div><div style="color:#d4af37;margin-top:10px">Loading AI...</div></div>
+    <div id="canvas-container"></div>
+    <div id="ui-layer">
+        <h1>Merry Christmas</h1>
+        <div class="upload-wrapper">
+            <label class="upload-btn">+ Add Photos <input type="file" id="file-input" multiple accept="image/*"></label>
+            <div class="hint-text">
+                ☝️ 食指 (1) = 播放照片 (Slideshow)<br>
+                🖐️ 张开手 = 炸开粒子 (Scatter)<br>
+                ✊ 握紧手 = 圣诞树 (Tree)
+            </div>
+        </div>
+    </div>
+    <div id="webcam-wrapper">
+        <video id="webcam" autoplay playsinline style="position:absolute; opacity:0; z-index:-1; width:1px; height:1px;"></video>
+        <canvas id="webcam-preview"></canvas>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'; 
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- DEBUG FUNCTION ---
+        const debugEl = document.getElementById('debug-console');
+        function updateDebug(status, value) {
+            debugEl.innerText = `STATUS: ${status}\nINFO: ${value}`;
+            if(status.includes("Slideshow")) debugEl.style.color = "#f0f"; // 粉色代表播放照片
+            else if(status.includes("Scatter")) debugEl.style.color = "#0ff";
+            else debugEl.style.color = "#ff0";
+        }
+        function log(msg) { console.log(msg); debugEl.innerText = msg; }
+
+        const isMobile = window.innerWidth < 800;
+        const CONFIG = {
+            colors: { bg: 0x000000, champagneGold: 0xffd966, deepGreen: 0x03180a, accentRed: 0x990000 },
+            particles: { count: isMobile?500:1500, dustCount: isMobile?600:2000, treeHeight: 24, treeRadius: 8 },
+            camera: { z: isMobile ? 65 : 50 }
+        };
+
+        let scene, camera, renderer, composer, mainGroup, clock, handLandmarker, video, webcamCanvas, webcamCtx;
+        let particleSystem = []; 
+        let photoMeshGroup = new THREE.Group(); 
+        let caneTexture; 
+
+        // 状态管理：增加 SLIDESHOW 模式
+        const STATE = { 
+            mode: 'TREE', 
+            hand: {detected:false, x:0, y:0}, 
+            rotation: {x:0, y:0},
+            currentPhotoIndex: 0,
+            lastPhotoSwitch: 0,
+            focusTarget: null
+        };
+
+        async function init() {
+            try {
+                initThree();
+                setupLights();
+                createTextures();
+                createParticles(); createDust();      
+                setupPostProcessing();
+                setupEvents();
+                
+                await initMediaPipe();
+                
+                document.getElementById('loader').style.opacity = 0;
+                setTimeout(() => document.getElementById('loader').remove(), 500);
+                
+                clock = new THREE.Clock();
+                animate();
+            } catch (e) {
+                log("Error: " + e.message);
+                alert("启动失败: " + e.message);
+            }
+        }
+
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene(); scene.background = new THREE.Color(0x000000); scene.fog = new THREE.FogExp2(0x000000, 0.01);
+            camera = new THREE.PerspectiveCamera(42, window.innerWidth/window.innerHeight, 0.1, 1000); camera.position.set(0, 2, CONFIG.camera.z);
+            renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight); renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.toneMapping = THREE.ReinhardToneMapping; renderer.toneMappingExposure = 1.8;
+            scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+            container.appendChild(renderer.domElement);
+            mainGroup = new THREE.Group(); scene.add(mainGroup);
+        }
+
+        function setupLights() {
+            scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+            const l1 = new THREE.PointLight(0xffaa00, 1.5, 30); l1.position.set(0, 8, 5); mainGroup.add(l1);
+            const l2 = new THREE.SpotLight(0xffcc66, 1200); l2.position.set(30, 40, 40); scene.add(l2);
+            scene.add(new THREE.DirectionalLight(0xffeebb, 0.8));
+        }
+
+        function setupPostProcessing() {
+            const res = new THREE.Vector2(window.innerWidth, window.innerHeight); if(isMobile) res.multiplyScalar(0.5);
+            composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
+            composer.addPass(new UnrealBloomPass(res, 1.5, 0.4, 0.85));
+        }
+
+        function createTextures() {
+            const c = document.createElement('canvas'); c.width=64; c.height=64; const ctx=c.getContext('2d');
+            ctx.fillStyle='#fff'; ctx.fillRect(0,0,64,64); ctx.fillStyle='#880000'; ctx.beginPath();
+            for(let i=-64; i<128; i+=16) { ctx.moveTo(i,0); ctx.lineTo(i+16,64); ctx.lineTo(i+8,64); ctx.lineTo(i-8,0); } ctx.fill();
+            caneTexture = new THREE.CanvasTexture(c); caneTexture.wrapS=caneTexture.wrapT=THREE.RepeatWrapping; caneTexture.repeat.set(3,3);
+        }
+
+        function createParticles() {
+            const sphere = new THREE.SphereGeometry(0.5, 16, 16); const box = new THREE.BoxGeometry(0.5,0.5,0.5);
+            const mats = [
+                new THREE.MeshStandardMaterial({color:0xffd966, metalness:1, roughness:0.1}),
+                new THREE.MeshStandardMaterial({color:0x03180a, metalness:0.2, roughness:0.8}),
+                new THREE.MeshPhysicalMaterial({color:0x990000, metalness:0.3, roughness:0.2, clearcoat:1}),
+                new THREE.MeshStandardMaterial({map:caneTexture, roughness:0.4})
+            ];
+            for(let i=0; i<CONFIG.particles.count; i++) {
+                const r = Math.random();
+                let m = (r<0.4)?mats[1]:(r<0.8)?mats[0]:(r<0.95)?mats[2]:mats[3];
+                let g = (r<0.7 && r>0.4)?sphere:box;
+                if(r>0.95) g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0,-.5,0),new THREE.Vector3(0,.3,0),new THREE.Vector3(.1,.5,0),new THREE.Vector3(.3,.4,0)]),8,0.08,4,false);
+                const mesh = new THREE.Mesh(g, m);
+                mesh.scale.setScalar(0.4+Math.random()*0.5); mesh.rotation.set(Math.random()*6,Math.random()*6,0);
+                mainGroup.add(mesh);
+                particleSystem.push({
+                    mesh:mesh, type: r<0.4?'BOX':r<0.8?'GOLD':'RED', 
+                    pos: getTreePos(), posS: getScatterPos(false),
+                    speed: new THREE.Vector3((Math.random()-.5),(Math.random()-.5),(Math.random()-.5))
+                });
+            }
+            mainGroup.add(photoMeshGroup); 
+        }
+        
+        function createDust() {
+             const g = new THREE.TetrahedronGeometry(0.08,0); const m = new THREE.MeshBasicMaterial({color:0xffeebb,transparent:true,opacity:0.6});
+             for(let i=0;i<CONFIG.particles.dustCount;i++) {
+                 const mesh = new THREE.Mesh(g,m); mainGroup.add(mesh);
+                 particleSystem.push({mesh:mesh, type:'DUST', pos: getTreePos(), posS: getScatterPos(true), speed: new THREE.Vector3(0,0,0)});
+             }
+        }
+
+        function getTreePos() {
+            const h=24; let t=Math.pow(Math.random(),0.8); const y=(t*h)-(h/2);
+            const r=Math.max(0.5,8*(1-t))*(0.8+Math.random()*0.4); const a=t*50*Math.PI+Math.random()*Math.PI;
+            return new THREE.Vector3(Math.cos(a)*r, y, Math.sin(a)*r);
+        }
+        function getScatterPos(isDust) {
+            let r = isDust?(12+Math.random()*20):(8+Math.random()*12);
+            const t = Math.random()*Math.PI*2; const p = Math.acos(2*Math.random()-1);
+            return new THREE.Vector3(r*Math.sin(p)*Math.cos(t), r*Math.sin(p)*Math.sin(t), r*Math.cos(p));
+        }
+        
+        function addPhotoToScene(tex) {
+            const g = new THREE.Group();
+            g.add(new THREE.Mesh(new THREE.BoxGeometry(1.4,1.4,0.05), new THREE.MeshStandardMaterial({color:0xffd966, metalness:0.5, roughness:0.4})));
+            const p = new THREE.Mesh(new THREE.PlaneGeometry(1.2,1.2), new THREE.MeshBasicMaterial({map:tex, color:0xcccccc}));
+            p.position.z=0.04; g.add(p); g.scale.setScalar(0.8);
+            photoMeshGroup.add(g);
+            particleSystem.push({mesh:g, type:'PHOTO', pos: getTreePos(), posS: getScatterPos(false), speed: new THREE.Vector3()});
+            
+            // 如果只有一张照片，自动设为焦点
+            if(particleSystem.filter(p=>p.type==='PHOTO').length === 1) {
+                STATE.focusTarget = g;
+            }
+        }
+
+        function setupEvents() {
+            window.addEventListener('resize', ()=>{ camera.aspect=window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth,window.innerHeight); composer.setSize(window.innerWidth,window.innerHeight); });
+            document.getElementById('file-input').addEventListener('change', (e)=>{
+                if(!e.target.files.length) return;
+                Array.from(e.target.files).forEach(f=>{
+                    const r = new FileReader(); r.onload=(ev)=>{ new THREE.TextureLoader().load(ev.target.result, t=>{ t.colorSpace='srgb'; addPhotoToScene(t); })};
+                    r.readAsDataURL(f);
+                });
+            });
+            document.addEventListener('click', (e)=>{ if(!e.target.closest('.upload-btn')) document.getElementById('ui-layer').classList.toggle('ui-hidden'); });
+        }
+
+        // --- GESTURE LOGIC ---
+        async function initMediaPipe() {
+            video = document.getElementById('webcam');
+            webcamCanvas = document.getElementById('webcam-preview');
+            webcamCtx = webcamCanvas.getContext('2d');
+            
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                log("ERROR: Camera failed. Use HTTPS!");
+                throw new Error("Camera API unavailable");
+            }
+
+            log("Loading AI Model...");
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { 
+                    modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                },
+                runningMode: "VIDEO", 
+                numHands: 1,
+                minHandDetectionConfidence: 0.1, 
+                minHandPresenceConfidence: 0.1,
+                minTrackingConfidence: 0.1
+            });
+            log("AI Ready. Starting Camera...");
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: "user", width: { ideal: 360 }, height: { ideal: 480 } } 
+                });
+                video.srcObject = stream;
+                
+                video.addEventListener("loadedmetadata", () => {
+                    webcamCanvas.width = video.videoWidth;
+                    webcamCanvas.height = video.videoHeight;
+                    log(`Cam Active: ${video.videoWidth}x${video.videoHeight}`);
+                    predictWebcam();
+                });
+                
+            } catch (err) {
+                log("Camera Denied: " + err.name);
+            }
+        }
+
+        let lastTime = -1;
+        async function predictWebcam() {
+            if(video.videoWidth && !video.paused && !video.ended) {
+                webcamCtx.drawImage(video, 0, 0, webcamCanvas.width, webcamCanvas.height);
+                if (video.currentTime !== lastTime) {
+                    lastTime = video.currentTime;
+                    const res = handLandmarker.detectForVideo(video, performance.now());
+                    if (res.landmarks.length > 0) {
+                        drawSkeleton(res.landmarks[0]);
+                        processGestures(res.landmarks[0]);
+                    } else {
+                        STATE.hand.detected = false;
+                        updateDebug("Scanning...", "Show Hand");
+                    }
+                }
+            }
+            requestAnimationFrame(predictWebcam);
+        }
+
+        function drawSkeleton(lm) {
+            webcamCtx.fillStyle = '#d4af37'; 
+            webcamCtx.strokeStyle = 'rgba(255, 0, 0, 0.8)';
+            webcamCtx.lineWidth = 2;
+            for(let p of lm) { 
+                webcamCtx.beginPath(); 
+                webcamCtx.arc(p.x*webcamCanvas.width, p.y*webcamCanvas.height, 3, 0, 6.28); 
+                webcamCtx.fill(); 
+            }
+            // 画出食指，方便确认
+            webcamCtx.beginPath();
+            webcamCtx.moveTo(lm[0].x*webcamCanvas.width, lm[0].y*webcamCanvas.height);
+            webcamCtx.lineTo(lm[8].x*webcamCanvas.width, lm[8].y*webcamCanvas.height);
+            webcamCtx.stroke();
+        }
+
+        // --- 核心修改：三模式判断 ---
+        function processGestures(lm) {
+            STATE.hand.detected = true;
+            STATE.hand.x = (lm[9].x - 0.5) * 2; STATE.hand.y = (lm[9].y - 0.5) * 2;
+
+            const dist = (i, j) => Math.hypot(lm[i].x-lm[j].x, lm[i].y-lm[j].y);
+            const palmSize = dist(0, 9); // 手掌大小参考基准
+            
+            const dIndex = dist(0, 8); // 食指长
+            const dMiddle = dist(0, 12);
+            const dRing = dist(0, 16);
+            const dPinky = dist(0, 20);
+
+            // 1. 判断食指手势 (Gesture 1)
+            // 逻辑：食指伸直 (dIndex 大)，且其他三指弯曲 (距离小)
+            // dIndex > palmSize * 1.0 (食指伸长)
+            // avgOther < palmSize * 0.8 (其他手指弯曲)
+            const avgOther = (dMiddle + dRing + dPinky) / 3;
+            const isIndexPointing = (dIndex > palmSize * 1.1) && (avgOther < palmSize * 0.9);
+
+            // 2. 判断张开手 (Scatter)
+            const avgExtension = (dIndex + dMiddle + dRing + dPinky) / 4;
+            const openRatio = avgExtension / palmSize;
+
+            let statusText = "";
+            let valInfo = "";
+
+            if (isIndexPointing) {
+                STATE.mode = 'SLIDESHOW';
+                statusText = "☝️ Slideshow (Mode 1)";
+                valInfo = "Playing Photos...";
+            } 
+            else if (openRatio > 0.8) { 
+                STATE.mode = 'SCATTER';
+                statusText = "🖐️ Scatter (Open)";
+                valInfo = "Ratio: " + openRatio.toFixed(2);
+            }
+            else {
+                STATE.mode = 'TREE';
+                statusText = "✊ Tree (Closed)";
+                valInfo = "Ratio: " + openRatio.toFixed(2);
+            }
+
+            updateDebug(statusText, valInfo);
+        }
+
+        // --- 照片轮播逻辑 ---
+        function updateSlideshow() {
+            const now = Date.now();
+            // 每 2.5 秒换一张照片
+            if (now - STATE.lastPhotoSwitch > 2500) {
+                const photos = particleSystem.filter(p => p.type === 'PHOTO');
+                if (photos.length > 0) {
+                    STATE.currentPhotoIndex = (STATE.currentPhotoIndex + 1) % photos.length;
+                    STATE.focusTarget = photos[STATE.currentPhotoIndex].mesh;
+                    STATE.lastPhotoSwitch = now;
+                }
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = clock.getDelta();
+            
+            // 如果是轮播模式，更新焦点照片
+            if (STATE.mode === 'SLIDESHOW') {
+                updateSlideshow();
+            }
+
+            // Controls
+            if(STATE.mode === 'SCATTER' && STATE.hand.detected) {
+                STATE.rotation.y += (-STATE.hand.x * 3 - STATE.rotation.y) * 2 * dt;
+                STATE.rotation.x += (STATE.hand.y * 1 - STATE.rotation.x) * 2 * dt;
+            } else {
+                STATE.rotation.y += 0.15 * dt;
+                STATE.rotation.x = THREE.MathUtils.lerp(STATE.rotation.x, 0, dt);
+            }
+            mainGroup.rotation.y = STATE.rotation.y;
+            mainGroup.rotation.x = STATE.rotation.x;
+
+            particleSystem.forEach(p => {
+                let t = p.pos; // 默认 Tree
+                let targetScale = 0.5;
+                let speed = 2.0;
+
+                // 模式判断
+                if (STATE.mode === 'SCATTER') {
+                    t = p.posS; // 散开
+                    if (p.type === 'PHOTO') targetScale = 1.0;
+                } 
+                else if (STATE.mode === 'SLIDESHOW') {
+                    // 轮播模式：非焦点照片散开，焦点照片居中放大
+                    if (p.type === 'PHOTO' && p.mesh === STATE.focusTarget) {
+                        t = new THREE.Vector3(0, 2.5, 4); // 移到镜头前
+                        targetScale = 3.5; // 放大
+                        speed = 4.0;
+                        p.mesh.lookAt(camera.position); // 朝向镜头
+                    } else {
+                        t = p.posS; // 其他照片和粒子散开当背景
+                    }
+                }
+
+                p.mesh.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 3*dt);
+                p.mesh.position.lerp(t, speed*dt);
+                
+                // 只有在非Tree模式且非焦点照片时才自转
+                if(STATE.mode !== 'TREE' && !(STATE.mode === 'SLIDESHOW' && p.mesh === STATE.focusTarget)) { 
+                    p.mesh.rotation.x += p.speed.x*dt; 
+                    p.mesh.rotation.y += p.speed.y*dt; 
+                }
+            });
+            
+            composer.render();
+        }
+
+        init();
+    </script>
+</body>
+</html>
